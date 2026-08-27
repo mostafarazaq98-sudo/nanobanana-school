@@ -1,0 +1,357 @@
+from datetime import datetime, timedelta
+import os
+from flask import Flask, flash, redirect, render_template_string, request, session, url_for
+from flask_sqlalchemy import SQLAlchemy
+
+app = Flask(__name__)
+app.config['SECRET_KEY'] = 'nanobanana_secret_key_2026'
+app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///nanobanana.db'
+db = SQLAlchemy(app)
+
+
+# --- النماذج (Models) ---
+class User(db.Model):
+  id = db.Column(db.Integer, primary_key=True)
+  username = db.Column(db.String(50), unique=True, nullable=False)
+  password = db.Column(db.String(50), nullable=False)
+  name = db.Column(db.String(100), nullable=False)
+  role = db.Column(db.String(20), nullable=False)
+
+
+class Student(db.Model):
+  id = db.Column(db.Integer, primary_key=True)
+  name = db.Column(db.String(100), nullable=False)
+  grade_level = db.Column(db.String(50), nullable=False)
+
+
+class Grade(db.Model):
+  id = db.Column(db.Integer, primary_key=True)
+  student_id = db.Column(db.Integer, db.ForeignKey('student.id'), nullable=False)
+  subject = db.Column(db.String(50), nullable=False)
+  score = db.Column(db.Float, nullable=True)
+  created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+# إنشاء البيانات الأولية تلقائياً عند التشغيل
+with app.app_context():
+  db.create_all()
+  if not User.query.filter_by(username='admin').first():
+    admin = User(
+        username='admin',
+        password='123',
+        name='مدير نظام نانو بنانا',
+        role='admin',
+    )
+    teacher = User(
+        username='teacher1', password='123', name='الأستاذ مصطفى', role='teacher'
+    )
+    s1 = Student(name='محمد خالد', grade_level='السادس الاعدادي')
+    s2 = Student(name='فاطمة عمر', grade_level='السادس الاعدادي')
+    s3 = Student(name='علي حسين', grade_level='السادس الاعدادي')
+    db.session.add_all([admin, teacher, s1, s2, s3])
+    db.session.commit()
+
+# --- القالب الموحد ---
+LAYOUT = """
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <title>نانو بنانا - نظام إدارة الدرجات</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/rtl.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
+    <style>body { font-family: 'Segoe UI', Tahoma, sans-serif; background-color: #f8f9fa; }</style>
+</head>
+<body>
+    <nav class="navbar navbar-expand-lg navbar-dark bg-dark shadow-sm">
+        <div class="container">
+            <a class="navbar-brand fw-bold" href="#">🍌 نانو بنانا <span class="text-warning fs-6">لنظام المدارس</span></a>
+            {% if session.get('user_name') %}
+                <div>
+                    <span class="text-light me-3"><i class="bi bi-person-circle"></i> أهلاً، {{ session['user_name'] }}</span>
+                    <a href="/logout" class="btn btn-outline-warning btn-sm">تسجيل خروج</a>
+                </div>
+            {% endif %}
+        </div>
+    </nav>
+    <div class="container my-4">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% if messages %}
+            {% for cat, msg in messages %}
+              <div class="alert alert-{{ 'danger' if cat == 'danger' else 'success' }} alert-dismissible fade show shadow-sm" role="alert">
+                {{ msg }}
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+              </div>
+            {% endfor %}
+          {% endif %}
+        {% endwith %}
+        {% block content %}{% endblock %}
+    </div>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
+"""
+
+
+@app.route('/', methods=['GET', 'POST'])
+def login():
+  if request.method == 'POST':
+    u = request.form['username']
+    p = request.form['password']
+    user = User.query.filter_by(username=u, password=p).first()
+    if user:
+      session['user_id'] = user.id
+      session['user_name'] = user.name
+      session['role'] = user.role
+      return redirect(
+          url_for('admin_dashboard')
+          if user.role == 'admin'
+          else url_for('teacher_dashboard')
+      )
+    flash('اسم المستخدم أو كلمة المرور غير صحيحة', 'danger')
+
+  return render_template_string(
+      LAYOUT
+      + """
+    <div class="row justify-content-center mt-5">
+        <div class="col-md-4">
+            <div class="card shadow-lg border-0 rounded-4">
+                <div class="card-body p-5 text-center">
+                    <span class="fs-1">🍌</span>
+                    <h3 class="fw-bold mt-2">تسجيل الدخول</h3>
+                    <p class="text-muted small mb-4">نظام نانو بنانا الذكي</p>
+                    <form method="POST">
+                        <div class="mb-3 text-start">
+                            <label class="form-label text-muted">اسم المستخدم</label>
+                            <input type="text" name="username" class="form-control" required placeholder="teacher1 أو admin">
+                        </div>
+                        <div class="mb-4 text-start">
+                            <label class="form-label text-muted">كلمة المرور</label>
+                            <input type="password" name="password" class="form-control" required placeholder="123">
+                        </div>
+                        <button type="submit" class="btn btn-warning w-100 text-white fw-bold py-2 shadow-sm">دخول للنظام</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+    """
+  )
+
+
+@app.route('/teacher', methods=['GET', 'POST'])
+def teacher_dashboard():
+  if session.get('role') != 'teacher':
+    return redirect(url_for('login'))
+
+  students = Student.query.all()
+  subject = request.args.get('subject', 'رياضيات')
+
+  if request.method == 'POST':
+    subject = request.form['subject']
+    for s in students:
+      val = request.form.get(f'score_{s.id}')
+      if val != '' and val is not None:
+        score = float(val)
+        grade = Grade.query.filter_by(
+            student_id=s.id, subject=subject
+        ).first()
+        if grade:
+          if (datetime.utcnow() - grade.created_at) <= timedelta(hours=48):
+            grade.score = score
+            db.session.commit()
+          else:
+            flash(
+                f'انتهت مهلة 48 ساعة لتعديل درجة الطالب: {s.name}', 'danger'
+            )
+        else:
+          new_g = Grade(student_id=s.id, subject=subject, score=score)
+          db.session.add(new_g)
+          db.session.commit()
+    flash('تم حفظ الدرجات بنجاح!', 'success')
+    return redirect(url_for('teacher_dashboard', subject=subject))
+
+  grades = {
+      (g.student_id, g.subject): {
+          'score': g.score,
+          'editable': (datetime.utcnow() - g.created_at) <= timedelta(hours=48),
+      }
+      for g in Grade.query.all()
+  }
+
+  return render_template_string(
+      LAYOUT
+      + """
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <h2>لوحة تحكم الأستاذ</h2>
+    </div>
+    <div class="card border-0 shadow-sm mb-4 rounded-4">
+        <div class="card-body">
+            <form method="GET" class="row g-3 align-items-center">
+                <div class="col-auto"><label class="col-form-label fw-bold">اختر المادة:</label></div>
+                <div class="col-auto">
+                    <select name="subject" class="form-select" onchange="this.form.submit()">
+                        <option value="رياضيات" {% if subject == 'رياضيات' %}selected{% endif %}>رياضيات</option>
+                        <option value="فيزياء" {% if subject == 'فيزياء' %}selected{% endif %}>فيزياء</option>
+                        <option value="كيمياء" {% if subject == 'كيمياء' %}selected{% endif %}>كيمياء</option>
+                    </select>
+                </div>
+                <div class="col-auto ms-auto">
+                    <a href="/print/subject/{{ subject }}" target="_blank" class="btn btn-success">
+                        <i class="bi bi-printer-fill"></i> طباعة كشف المادة ({{ subject }})
+                    </a>
+                </div>
+            </form>
+        </div>
+    </div>
+    <form method="POST">
+        <input type="hidden" name="subject" value="{{ subject }}">
+        <div class="card border-0 shadow-sm rounded-4 overflow-hidden mb-5">
+            <table class="table table-hover align-middle mb-0">
+                <thead class="table-dark">
+                    <tr>
+                        <th class="ps-4">اسم الطالب</th>
+                        <th>الصف الدراسي</th>
+                        <th width="150">الدرجة</th>
+                        <th width="220">الحالة</th>
+                        <th class="text-center">شهادة الطالب</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for s in students %}
+                    {% set g_info = grades.get((s.id, subject)) %}
+                    <tr>
+                        <td class="ps-4 fw-medium">{{ s.name }}</td>
+                        <td>{{ s.grade_level }}</td>
+                        <td>
+                            <input type="number" step="0.5" name="score_{{ s.id }}" class="form-control form-control-sm"
+                                   value="{{ g_info.score if g_info else '' }}"
+                                   {% if g_info and not g_info.editable %}readonly{% endif %}>
+                        </td>
+                        <td>
+                            {% if g_info %}
+                                {% if g_info.editable %}<span class="text-success small">متاح التعديل</span>
+                                {% else %}<span class="text-danger small">مغلق (> 48 ساعة)</span>{% endif %}
+                            {% else %}<span class="text-muted small">جديد</span>{% endif %}
+                        </td>
+                        <td class="text-center">
+                            <a href="/print/student/{{ s.id }}" target="_blank" class="btn btn-outline-primary btn-sm">
+                                <i class="bi bi-file-earmark-person"></i> طباعة
+                            </a>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <div class="fixed-bottom bg-white border-top p-3 text-end shadow">
+            <div class="container">
+                <button type="submit" class="btn btn-warning text-white fw-bold px-4 shadow-sm">
+                    <i class="bi bi-save-fill"></i> حفظ الدرجات الحالية
+                </button>
+            </div>
+        </div>
+    </form>
+    """,
+      students=students,
+      subject=subject,
+      grades=grades,
+  )
+
+
+@app.route('/admin')
+def admin_dashboard():
+  if session.get('role') != 'admin':
+    return redirect(url_for('login'))
+  students = Student.query.all()
+  return render_template_string(
+      LAYOUT
+      + """
+    <h2>لوحة تحكم المدير العام (نانو بنانا)</h2>
+    <hr>
+    <div class="card border-0 shadow-sm rounded-4">
+        <div class="card-body">
+            <h4>قائمة الطلاب:</h4>
+            <ul class="list-group mt-3">
+                {% for s in students %}
+                    <li class="list-group-item d-flex justify-content-between align-items-center py-3">
+                        <span><strong>{{ s.name }}</strong> ({{ s.grade_level }})</span>
+                        <a href="/print/student/{{ s.id }}" target="_blank" class="btn btn-sm btn-info text-white">
+                            <i class="bi bi-printer"></i> طباعة كشف درجات الطالب الشامل
+                        </a>
+                    </li>
+                {% endfor %}
+            </ul>
+        </div>
+    </div>
+    """,
+      students=students,
+  )
+
+
+@app.route('/print/subject/<subject_name>')
+def print_subject(subject_name):
+  students = Student.query.all()
+  grades = {
+      g.student_id: g.score
+      for g in Grade.query.filter_by(subject=subject_name).all()
+  }
+  return render_template_string(
+      """
+    <html dir="rtl"><head><title>كشف المادة</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/rtl.min.css">
+    </head><body onload="window.print()" class="p-4">
+        <h2 class="text-center">🍌 مدرسة نانو بنانا الأهلية</h2>
+        <h4 class="text-center">كشف درجات مادة: {{ subject_name }}</h4>
+        <table class="table table-bordered border-dark mt-4">
+            <thead class="table-light"><tr><th>ت</th><th>اسم الطالب</th><th>الصف</th><th>الدرجة</th></tr></thead>
+            <tbody>
+                {% for s in students %}
+                <tr><td>{{ loop.index }}</td><td>{{ s.name }}</td><td>{{ s.grade_level }}</td><td><strong>{{ grades.get(s.id, '-') }}</strong></td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </body></html>
+    """,
+      subject_name=subject_name,
+      students=students,
+      grades=grades,
+  )
+
+
+@app.route('/print/student/<int:student_id>')
+def print_student(student_id):
+  student = Student.query.get_or_404(student_id)
+  grades = Grade.query.filter_by(student_id=student.id).all()
+  return render_template_string(
+      """
+    <html dir="rtl"><head><title>كشف الطالب</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/rtl.min.css">
+    </head><body onload="window.print()" class="p-4">
+        <h2 class="text-center">🍌 مدرسة نانو بنانا الأهلية</h2>
+        <h4 class="text-center">كشف درجات الطالب</h4>
+        <hr>
+        <p><strong>اسم الطالب:</strong> {{ student.name }} | <strong>الصف:</strong> {{ student.grade_level }}</p>
+        <table class="table table-bordered border-dark mt-4">
+            <thead class="table-light"><tr><th>المادة الدراسية</th><th>الدرجة</th></tr></thead>
+            <tbody>
+                {% for g in grades %}
+                <tr><td>{{ g.subject }}</td><td><strong>{{ g.score }}</strong></td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </body></html>
+    """,
+      student=student,
+      grades=grades,
+  )
+
+
+@app.route('/logout')
+def logout():
+  session.clear()
+  return redirect(url_for('login'))
+
+
+if __name__ == '__main__':
+  app.run(debug=True)
